@@ -10,17 +10,17 @@ const config: Config = {
     extend: {
       colors: {
         primary: {
-          DEFAULT: "#6366F1", // Indigo
-          hover: "#4F46E5",
+          DEFAULT: "#FCD82F", // Trickle Up Yellow
+          hover: "#E6C227",
         },
-        dark: "#0F172A",
-        surface: "#FFFFFF",
-        background: "#F8FAFC",
-        border: "#E2E8F0",
+        dark: "#0A0A0A",
+        surface: "#1C1C1C",
+        background: "#141414",
+        border: "#333333",
         text: {
-          primary: "#0F172A",
-          secondary: "#64748B",
-          muted: "#94A3B8",
+          primary: "#FFFFFF",
+          secondary: "#999999",
+          muted: "#8E8E8E",
         },
         status: {
           todo: "#3B82F6",
