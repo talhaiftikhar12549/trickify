@@ -1,119 +1,114 @@
-const Task = require('../models/Task');
-const ActivityLog = require('../models/ActivityLog');
-const User = require('../models/User');
+const admin = require('firebase-admin');
+
+const getUserData = async (userId) => {
+  if (!userId) return null;
+  const doc = await admin.firestore().collection('users').doc(userId).get();
+  return doc.exists ? { id: userId, ...doc.data() } : null;
+};
+
+const logActivity = async (userId, action, entityType, entityId, details) => {
+  await admin.firestore().collection('activityLogs').add({
+    userId,
+    action,
+    entityType,
+    entityId,
+    details,
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  });
+};
+
+const populateTask = async (task) => {
+  const [assignedToData, assignedByData] = await Promise.all([
+    getUserData(task.assignedTo),
+    getUserData(task.assignedBy),
+  ]);
+  return {
+    ...task,
+    assignedTo: assignedToData || task.assignedTo,
+    assignedBy: assignedByData || task.assignedBy,
+  };
+};
 
 const createTask = async (taskData, adminUser) => {
-  const task = await Task.create({ ...taskData, assignedBy: adminUser._id });
-  const populated = await Task.findById(task._id).populate('assignedTo', 'name email').populate('assignedBy', 'name email');
+  const { title, description, status = 'todo', priority = 'medium', assignedTo, dueDate } = taskData;
 
-  // Log task creation
-  await ActivityLog.create({
-    userId: adminUser._id,
-    action: 'TASK_CREATED',
-    entityType: 'task',
-    entityId: task._id,
-    details: { title: task.title, assignedTo: task.assignedTo },
+  const docRef = await admin.firestore().collection('tasks').add({
+    title,
+    description: description || '',
+    status,
+    priority,
+    assignedTo,
+    assignedBy: adminUser.id,
+    dueDate: dueDate ? new Date(dueDate) : null,
+    completedAt: null,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
 
-  return populated;
+  await logActivity(adminUser.id, 'TASK_CREATED', 'task', docRef.id, { title, assignedTo, priority });
+
+  const taskDoc = await docRef.get();
+  return populateTask({ id: docRef.id, ...taskDoc.data() });
 };
 
 const getTasks = async (query, user) => {
-  const { status, priority, assignedTo, search, sort, page = 1, limit = 10, dateRange, startDate, endDate } = query;
-  const filter = {};
+  const { status, priority, assignedTo, page = 1, limit = 10 } = query;
+  const pageNum = parseInt(page);
+  const limitNum = parseInt(limit);
 
-  // Employees can only see their own tasks
+  let fsQuery = admin.firestore().collection('tasks');
+
   if (user.role === 'employee') {
-    filter.assignedTo = user._id;
+    fsQuery = fsQuery.where('assignedTo', '==', user.id);
   } else if (assignedTo) {
-    filter.assignedTo = assignedTo;
+    fsQuery = fsQuery.where('assignedTo', '==', assignedTo);
   }
 
-  if (status) filter.status = status;
-  if (priority) filter.priority = priority;
-  
-  if (dateRange) {
-    const now = new Date();
-    if (dateRange === 'weekly') {
-      filter.createdAt = { $gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) };
-    } else if (dateRange === 'monthly') {
-      filter.createdAt = { $gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) };
-    } else if (dateRange === 'custom' && startDate && endDate) {
-      filter.createdAt = { 
-        $gte: new Date(startDate), 
-        $lte: new Date(new Date(endDate).setHours(23, 59, 59, 999))
-      };
-    }
-  }
+  if (status) fsQuery = fsQuery.where('status', '==', status);
+  if (priority) fsQuery = fsQuery.where('priority', '==', priority);
 
-  if (search) {
-    const matchingUsers = await User.find({ name: { $regex: search, $options: 'i' } }).select('_id');
-    const userIds = matchingUsers.map(u => u._id);
+  fsQuery = fsQuery.orderBy('createdAt', 'desc');
 
-    filter.$or = [
-      { title: { $regex: search, $options: 'i' } },
-      { description: { $regex: search, $options: 'i' } },
-    ];
-    
-    if (userIds.length > 0) {
-      filter.$or.push({ assignedTo: { $in: userIds } });
-    }
-  }
+  const totalSnap = await fsQuery.count().get();
+  const total = totalSnap.data().count;
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
-  const sortOption = sort ? sort.replace(',', ' ') : '-createdAt';
+  const snapshot = await fsQuery.offset((pageNum - 1) * limitNum).limit(limitNum).get();
+  const tasks = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
 
-  const [tasks, total] = await Promise.all([
-    Task.find(filter)
-      .populate('assignedTo', 'name email department')
-      .populate('assignedBy', 'name email')
-      .sort(sortOption)
-      .skip(skip)
-      .limit(parseInt(limit))
-      .lean(),
-    Task.countDocuments(filter),
-  ]);
+  const populatedTasks = await Promise.all(tasks.map(populateTask));
 
   return {
-    tasks,
-    pagination: {
-      total,
-      page: parseInt(page),
-      limit: parseInt(limit),
-      pages: Math.ceil(total / parseInt(limit)),
-    },
+    tasks: populatedTasks,
+    pagination: { total, page: pageNum, limit: limitNum, pages: Math.ceil(total / limitNum) },
   };
 };
 
 const getTaskById = async (taskId) => {
-  const task = await Task.findById(taskId)
-    .populate('assignedTo', 'name email department')
-    .populate('assignedBy', 'name email');
-
-  if (!task) {
+  const taskDoc = await admin.firestore().collection('tasks').doc(taskId).get();
+  if (!taskDoc.exists) {
     const error = new Error('Task not found');
     error.statusCode = 404;
     throw error;
   }
-  return task;
+  return populateTask({ id: taskDoc.id, ...taskDoc.data() });
 };
 
 const updateTask = async (taskId, updateData, user) => {
-  const task = await Task.findById(taskId);
-  if (!task) {
+  const taskDoc = await admin.firestore().collection('tasks').doc(taskId).get();
+  if (!taskDoc.exists) {
     const error = new Error('Task not found');
     error.statusCode = 404;
     throw error;
   }
 
-  // Employees can only update status of their own tasks
+  const task = { id: taskDoc.id, ...taskDoc.data() };
+
   if (user.role === 'employee') {
-    if (task.assignedTo.toString() !== user._id.toString()) {
+    if (task.assignedTo !== user.id) {
       const error = new Error('Not authorized to update this task');
       error.statusCode = 403;
       throw error;
     }
-    // Employees can only update status
     if (Object.keys(updateData).some((key) => key !== 'status')) {
       const error = new Error('Employees can only update task status');
       error.statusCode = 403;
@@ -122,68 +117,61 @@ const updateTask = async (taskId, updateData, user) => {
   }
 
   const oldStatus = task.status;
+  const updates = { ...updateData, updatedAt: admin.firestore.FieldValue.serverTimestamp() };
 
-  Object.assign(task, updateData);
-  await task.save();
+  if (updateData.status === 'completed' && oldStatus !== 'completed') {
+    updates.completedAt = admin.firestore.FieldValue.serverTimestamp();
+  } else if (updateData.status && updateData.status !== 'completed') {
+    updates.completedAt = null;
+  }
 
-  const populated = await Task.findById(task._id).populate('assignedTo', 'name email').populate('assignedBy', 'name email');
+  await admin.firestore().collection('tasks').doc(taskId).update(updates);
 
-  // Log the update
   const action = updateData.status && updateData.status !== oldStatus ? 'STATUS_CHANGED' : 'TASK_UPDATED';
-  await ActivityLog.create({
-    userId: user._id,
-    action,
-    entityType: 'task',
-    entityId: task._id,
-    details: {
-      title: task.title,
-      ...(action === 'STATUS_CHANGED' && { oldStatus, newStatus: updateData.status }),
-      changes: updateData,
-    },
+  await logActivity(user.id, action, 'task', taskId, {
+    title: task.title,
+    ...(action === 'STATUS_CHANGED' && { oldStatus, newStatus: updateData.status }),
+    changes: updateData,
   });
 
-  return populated;
+  return getTaskById(taskId);
 };
 
 const deleteTask = async (taskId, user) => {
-  const task = await Task.findById(taskId);
-  if (!task) {
+  const taskDoc = await admin.firestore().collection('tasks').doc(taskId).get();
+  if (!taskDoc.exists) {
     const error = new Error('Task not found');
     error.statusCode = 404;
     throw error;
   }
 
-  await ActivityLog.create({
-    userId: user._id,
-    action: 'TASK_DELETED',
-    entityType: 'task',
-    entityId: task._id,
-    details: { title: task.title },
-  });
+  const task = taskDoc.data();
+  await logActivity(user.id, 'TASK_DELETED', 'task', taskId, { title: task.title });
+  await admin.firestore().collection('tasks').doc(taskId).delete();
 
-  await task.deleteOne();
   return { message: 'Task deleted successfully' };
 };
 
 const getTasksByUser = async (userId, query) => {
   const { status, page = 1, limit = 20 } = query;
-  const filter = { assignedTo: userId };
-  if (status) filter.status = status;
+  const pageNum = parseInt(page);
+  const limitNum = parseInt(limit);
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
+  let fsQuery = admin.firestore().collection('tasks').where('assignedTo', '==', userId);
+  if (status) fsQuery = fsQuery.where('status', '==', status);
+  fsQuery = fsQuery.orderBy('createdAt', 'desc');
 
-  const [tasks, total] = await Promise.all([
-    Task.find(filter)
-      .populate('assignedTo', 'name email')
-      .populate('assignedBy', 'name email')
-      .sort('-createdAt')
-      .skip(skip)
-      .limit(parseInt(limit))
-      .lean(),
-    Task.countDocuments(filter),
-  ]);
+  const totalSnap = await fsQuery.count().get();
+  const total = totalSnap.data().count;
 
-  return { tasks, pagination: { total, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(total / parseInt(limit)) } };
+  const snapshot = await fsQuery.offset((pageNum - 1) * limitNum).limit(limitNum).get();
+  const tasks = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+  const populatedTasks = await Promise.all(tasks.map(populateTask));
+
+  return {
+    tasks: populatedTasks,
+    pagination: { total, page: pageNum, limit: limitNum, pages: Math.ceil(total / limitNum) },
+  };
 };
 
 module.exports = { createTask, getTasks, getTaskById, updateTask, deleteTask, getTasksByUser };

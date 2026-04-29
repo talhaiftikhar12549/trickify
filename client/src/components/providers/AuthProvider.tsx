@@ -1,12 +1,15 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import type { User as FirebaseUser } from 'firebase/auth';
+import { auth } from '@/lib/firebase';
 import api from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 
 type User = {
-  _id: string;
+  id: string;
   name: string;
   email: string;
   role: 'admin' | 'employee';
@@ -17,14 +20,12 @@ type User = {
 type AuthContextType = {
   user: User | null;
   loading: boolean;
-  login: (token: string, userData: User) => void;
   logout: (message?: string, type?: 'success' | 'error') => void;
 };
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
   loading: true,
-  login: () => {},
   logout: () => {},
 });
 
@@ -34,37 +35,25 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const router = useRouter();
 
   useEffect(() => {
-    const initAuth = async () => {
-      const token = localStorage.getItem('token');
-      const storedUser = localStorage.getItem('user');
-      
-      if (token && storedUser) {
-        setUser(JSON.parse(storedUser));
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser: FirebaseUser | null) => {
+      if (firebaseUser) {
         try {
-          // Verify token is still valid
           const res = await api.get('/auth/me');
           setUser(res.data.data);
-          localStorage.setItem('user', JSON.stringify(res.data.data));
-        } catch (error) {
-          console.error('Auth verification failed', error);
-          logout('Session expired. Please log in again.', 'error');
+        } catch {
+          setUser(null);
         }
+      } else {
+        setUser(null);
       }
       setLoading(false);
-    };
+    });
 
-    initAuth();
+    return () => unsubscribe();
   }, []);
 
-  const login = (token: string, userData: User) => {
-    localStorage.setItem('token', token);
-    localStorage.setItem('user', JSON.stringify(userData));
-    setUser(userData);
-  };
-
-  const logout = (message?: string, type: 'success' | 'error' = 'success') => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
+  const logout = async (message?: string, type: 'success' | 'error' = 'success') => {
+    await signOut(auth);
     setUser(null);
     router.push('/login');
     if (message) {
@@ -74,7 +63,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout }}>
+    <AuthContext.Provider value={{ user, loading, logout }}>
       {children}
     </AuthContext.Provider>
   );

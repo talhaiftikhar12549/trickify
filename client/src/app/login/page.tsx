@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Mail, Eye, EyeOff, AlertCircle, Loader2 } from "lucide-react";
+import { Mail, Eye, EyeOff, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
-import { useAuth } from "@/components/providers/AuthProvider";
+import { signInWithEmailAndPassword } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import api from "@/lib/api";
 
 export default function LoginPage() {
@@ -14,24 +15,32 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
-  const { login } = useAuth();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
 
     try {
-      const res = await api.post("/auth/login", { email, password });
-      toast.success("Login successful!");
-      login(res.data.token, res.data.user);
+      await signInWithEmailAndPassword(auth, email, password);
 
-      if (res.data.user.role === "admin") {
+      const res = await api.get("/auth/me");
+      const userData = res.data.data;
+
+      toast.success("Login successful!");
+
+      if (userData.role === "admin") {
         router.push("/admin/dashboard");
       } else {
         router.push("/employee/dashboard");
       }
-    } catch (err: any) {
-      const errorMsg = err.response?.data?.message || "Invalid credentials";
+    } catch (err: unknown) {
+      const code = (err as { code?: string }).code;
+      const errorMsg =
+        code === "auth/invalid-credential" ||
+        code === "auth/user-not-found" ||
+        code === "auth/wrong-password"
+          ? "Invalid email or password"
+          : "Login failed. Please try again.";
       toast.error(errorMsg);
     } finally {
       setLoading(false);
@@ -40,11 +49,9 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen w-full bg-[#EEF2FF] flex flex-col relative overflow-hidden">
-      {/* Decorative gradient blur blobs */}
       <div className="absolute top-[-10%] right-[-5%] w-[600px] h-[600px] bg-primary/10 rounded-full blur-3xl pointer-events-none"></div>
       <div className="absolute bottom-[-10%] left-[-10%] w-[600px] h-[600px] bg-primary/20 rounded-full blur-3xl pointer-events-none"></div>
 
-      {/* Top Navbar */}
       <header className="w-full px-8 py-6 flex items-center justify-between relative z-10">
         <div className="text-xl font-bold text-primary">TrickleUp</div>
         <div className="flex items-center gap-6 text-sm font-medium">
@@ -56,13 +63,7 @@ export default function LoginPage() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 flex flex-col items-center justify-center p-4 relative z-10 w-full max-w-7xl mx-auto">
-        {/* <div className="mb-8 text-center mt-8">
-          <h1 className="text-3xl font-bold text-primary mb-2">TrickleUp</h1>
-          <p className="text-sm text-slate-500 font-medium">Employee Task & Performance Tracking</p>
-        </div> */}
-
         <div className="w-full max-w-[480px] bg-white rounded-2xl shadow-xl p-8 md:p-10 mb-12">
           <h2 className="text-xl font-semibold text-dark mb-8">Sign in to your account</h2>
 
@@ -132,12 +133,12 @@ export default function LoginPage() {
           </form>
 
           <p className="mt-8 text-[13px] text-slate-500 text-center font-medium">
-            Don't have an account? <Link href="/register" className="text-primary hover:text-primary-hover transition-colors">Register</Link>
+            Don&apos;t have an account?{" "}
+            <Link href="/register" className="text-primary hover:text-primary-hover transition-colors">Register</Link>
           </p>
         </div>
       </main>
 
-      {/* Footer */}
       <footer className="w-full px-8 py-8 flex flex-col md:flex-row items-center justify-between text-xs text-slate-400 relative z-10">
         <div className="font-bold text-primary mb-4 md:mb-0">TrickleUp</div>
         <div className="flex items-center gap-6 mb-4 md:mb-0">
@@ -145,9 +146,7 @@ export default function LoginPage() {
           <Link href="#" className="hover:text-slate-600 transition-colors">Terms of Service</Link>
           <Link href="#" className="hover:text-slate-600 transition-colors">Help Center</Link>
         </div>
-        <div>
-          © 2024 TrickleUp. All rights reserved.
-        </div>
+        <div>© 2024 TrickleUp. All rights reserved.</div>
       </footer>
     </div>
   );

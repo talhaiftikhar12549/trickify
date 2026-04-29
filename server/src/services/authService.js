@@ -1,69 +1,46 @@
-const jwt = require('jsonwebtoken');
-const User = require('../models/User');
-const ActivityLog = require('../models/ActivityLog');
+const admin = require('firebase-admin');
 
-const generateToken = (id) => {
-  return jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE });
-};
-
-const registerUser = async ({ name, email, password, role, department }) => {
-  const existingUser = await User.findOne({ email });
-  if (existingUser) {
-    const error = new Error('User already exists with this email');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const user = await User.create({ name, email, password, role, department });
-  const token = generateToken(user._id);
-
-  return {
-    token,
-    user: { _id: user._id, name: user.name, email: user.email, role: user.role, department: user.department },
-  };
-};
-
-const loginUser = async ({ email, password, ip }) => {
-  const user = await User.findOne({ email }).select('+password');
-  if (!user) {
-    const error = new Error('Invalid credentials');
-    error.statusCode = 401;
-    throw error;
-  }
-
-  const isMatch = await user.matchPassword(password);
-  if (!isMatch) {
-    const error = new Error('Invalid credentials');
-    error.statusCode = 401;
-    throw error;
-  }
-
-  // Log the login activity
-  await ActivityLog.create({
-    userId: user._id,
-    action: 'USER_LOGIN',
-    entityType: 'user',
-    entityId: user._id,
-    details: { email: user.email },
-    ipAddress: ip,
+const registerUser = async ({ name, email, password, role = 'employee', department }) => {
+  const userRecord = await admin.auth().createUser({
+    email,
+    password,
+    displayName: name,
   });
 
-  const token = generateToken(user._id);
+  const userData = {
+    name,
+    email,
+    role,
+    department: department || '',
+    avatar: '',
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  await admin.firestore().collection('users').doc(userRecord.uid).set(userData);
+
+  await admin.firestore().collection('activityLogs').add({
+    userId: userRecord.uid,
+    action: 'USER_REGISTERED',
+    entityType: 'user',
+    entityId: userRecord.uid,
+    details: { name, email, role },
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  });
 
   return {
-    token,
-    user: { _id: user._id, name: user.name, email: user.email, role: user.role, department: user.department },
+    user: { id: userRecord.uid, name, email, role, department: department || '' },
   };
 };
 
 const getCurrentUser = async (userId) => {
-  const user = await User.findById(userId);
-  if (!user) {
+  const userDoc = await admin.firestore().collection('users').doc(userId).get();
+  if (!userDoc.exists) {
     const error = new Error('User not found');
     error.statusCode = 404;
     throw error;
   }
-  return user;
+  return { id: userId, ...userDoc.data() };
 };
 
-module.exports = { registerUser, loginUser, getCurrentUser };
+module.exports = { registerUser, getCurrentUser };

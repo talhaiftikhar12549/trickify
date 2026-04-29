@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Mail, Eye, EyeOff, AlertCircle, ArrowLeft, ChevronDown, Loader2 } from "lucide-react";
+import { Mail, Eye, EyeOff, ArrowLeft, ChevronDown, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
-import { useAuth } from "@/components/providers/AuthProvider";
+import { signInWithEmailAndPassword } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import api from "@/lib/api";
 
 export default function RegisterPage() {
@@ -18,9 +19,7 @@ export default function RegisterPage() {
   });
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-
   const router = useRouter();
-  const { login } = useAuth();
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -32,7 +31,7 @@ export default function RegisterPage() {
     if (pass.length > 8) score++;
     if (/[A-Z]/.test(pass)) score++;
     if (/[0-9!@#$&*]/.test(pass)) score++;
-    return score; // 0 to 4
+    return score;
   };
 
   const strength = calculateStrength(formData.password);
@@ -42,18 +41,26 @@ export default function RegisterPage() {
     setLoading(true);
 
     try {
-      const res = await api.post("/auth/register", formData);
-      toast.success("Account created successfully!");
-      login(res.data.token, res.data.user);
+      // Create account via server (Firebase Auth + Firestore)
+      await api.post("/auth/register", formData);
 
-      if (res.data.user.role === "admin") {
+      // Sign in with Firebase Auth to establish session
+      await signInWithEmailAndPassword(auth, formData.email, formData.password);
+
+      // Get user data for role-based redirect
+      const res = await api.get("/auth/me");
+      const userData = res.data.data;
+
+      toast.success("Account created successfully!");
+
+      if (userData.role === "admin") {
         router.push("/admin/dashboard");
       } else {
         router.push("/employee/dashboard");
       }
-    } catch (err: any) {
-      const errorMsg = err.response?.data?.message || "Failed to create account";
-      toast.error(errorMsg);
+    } catch (err: unknown) {
+      const axiosMsg = (err as { response?: { data?: { message?: string } } }).response?.data?.message;
+      toast.error(axiosMsg || "Failed to create account");
     } finally {
       setLoading(false);
     }
@@ -61,11 +68,9 @@ export default function RegisterPage() {
 
   return (
     <div className="min-h-screen w-full bg-[#EEF2FF] flex flex-col relative overflow-hidden">
-      {/* Decorative gradient blur blobs */}
       <div className="absolute top-[-10%] right-[-5%] w-[600px] h-[600px] bg-primary/10 rounded-full blur-3xl pointer-events-none"></div>
       <div className="absolute bottom-[-10%] left-[-10%] w-[600px] h-[600px] bg-primary/20 rounded-full blur-3xl pointer-events-none"></div>
 
-      {/* Top Navbar */}
       <header className="w-full px-8 py-6 flex items-center justify-between relative z-10">
         <div className="text-xl font-bold text-primary">TrickleUp</div>
         <div className="flex items-center gap-6 text-sm font-medium">
@@ -77,13 +82,7 @@ export default function RegisterPage() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 flex flex-col items-center justify-center p-4 relative z-10 w-full max-w-7xl mx-auto">
-        {/* <div className="mb-8 text-center mt-8">
-          <h1 className="text-3xl font-bold text-primary mb-2">TrickleUp</h1>
-          <p className="text-sm text-slate-500 font-medium">Employee Task & Performance Tracking</p>
-        </div> */}
-
         <div className="w-full max-w-[480px] bg-white rounded-2xl shadow-xl p-8 md:p-10 mb-12">
           <h2 className="text-xl font-semibold text-dark mb-8">Create Employee Account</h2>
 
@@ -138,14 +137,11 @@ export default function RegisterPage() {
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-
-              {/* Password Strength Indicator */}
               <div className="flex gap-1.5 mt-2">
                 {[1, 2, 3, 4].map((index) => (
                   <div
                     key={index}
-                    className={`h-1 w-full rounded-full transition-colors ${strength >= index ? 'bg-emerald-500' : 'bg-slate-200'
-                      }`}
+                    className={`h-1 w-full rounded-full transition-colors ${strength >= index ? "bg-emerald-500" : "bg-slate-200"}`}
                   />
                 ))}
               </div>
@@ -209,7 +205,6 @@ export default function RegisterPage() {
         </div>
       </main>
 
-      {/* Footer */}
       <footer className="w-full px-8 py-8 flex flex-col md:flex-row items-center justify-between text-xs text-slate-400 relative z-10">
         <div className="font-bold text-primary mb-4 md:mb-0">TrickleUp</div>
         <div className="flex items-center gap-6 mb-4 md:mb-0">
@@ -217,9 +212,7 @@ export default function RegisterPage() {
           <Link href="#" className="hover:text-slate-600 transition-colors">Terms of Service</Link>
           <Link href="#" className="hover:text-slate-600 transition-colors">Help Center</Link>
         </div>
-        <div>
-          © 2024 TrickleUp. All rights reserved.
-        </div>
+        <div>© 2024 TrickleUp. All rights reserved.</div>
       </footer>
     </div>
   );

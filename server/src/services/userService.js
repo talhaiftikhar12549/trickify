@@ -1,68 +1,81 @@
-const User = require('../models/User');
+const admin = require('firebase-admin');
 
 const getUsers = async (query = {}) => {
-  const { search, role, page = 1, limit = 10 } = query;
-  const filter = {};
+  const { role, page = 1, limit = 10 } = query;
+  const pageNum = parseInt(page, 10);
+  const limitNum = parseInt(limit, 10);
 
-  if (search) {
-    filter.name = { $regex: search, $options: 'i' };
-  }
-
+  let fsQuery = admin.firestore().collection('users').orderBy('name');
   if (role) {
-    filter.role = role;
+    fsQuery = admin.firestore().collection('users').where('role', '==', role).orderBy('name');
   }
 
-  const pageNumber = parseInt(page, 10);
-  const limitNumber = parseInt(limit, 10);
-  const skip = (pageNumber - 1) * limitNumber;
+  const totalSnap = await fsQuery.count().get();
+  const total = totalSnap.data().count;
 
-  const users = await User.find(filter)
-    .sort('name')
-    .skip(skip)
-    .limit(limitNumber)
-    .lean();
-
-  const total = await User.countDocuments(filter);
+  const snapshot = await fsQuery.offset((pageNum - 1) * limitNum).limit(limitNum).get();
+  const users = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
 
   return {
     data: users,
     pagination: {
       total,
-      page: pageNumber,
-      pages: Math.ceil(total / limitNumber),
-      limit: limitNumber
-    }
+      page: pageNum,
+      pages: Math.ceil(total / limitNum),
+      limit: limitNum,
+    },
   };
 };
 
 const getUserById = async (userId) => {
-  const user = await User.findById(userId);
-  if (!user) {
+  const userDoc = await admin.firestore().collection('users').doc(userId).get();
+  if (!userDoc.exists) {
     const error = new Error('User not found');
     error.statusCode = 404;
     throw error;
   }
-  return user;
+  return { id: userId, ...userDoc.data() };
 };
 
 const updateUser = async (userId, updateData) => {
-  const user = await User.findByIdAndUpdate(userId, updateData, { new: true, runValidators: true });
-  if (!user) {
+  const userDoc = await admin.firestore().collection('users').doc(userId).get();
+  if (!userDoc.exists) {
     const error = new Error('User not found');
     error.statusCode = 404;
     throw error;
   }
-  return user;
+
+  const allowed = {};
+  ['name', 'email', 'department', 'avatar', 'role'].forEach((key) => {
+    if (updateData[key] !== undefined) allowed[key] = updateData[key];
+  });
+  allowed.updatedAt = admin.firestore.FieldValue.serverTimestamp();
+
+  await admin.firestore().collection('users').doc(userId).update(allowed);
+
+  const authUpdates = {};
+  if (allowed.name) authUpdates.displayName = allowed.name;
+  if (allowed.email) authUpdates.email = allowed.email;
+  if (Object.keys(authUpdates).length > 0) {
+    await admin.auth().updateUser(userId, authUpdates);
+  }
+
+  return getUserById(userId);
 };
 
 const deleteUser = async (userId) => {
-  const user = await User.findById(userId);
-  if (!user) {
+  const userDoc = await admin.firestore().collection('users').doc(userId).get();
+  if (!userDoc.exists) {
     const error = new Error('User not found');
     error.statusCode = 404;
     throw error;
   }
-  await user.deleteOne();
+
+  await Promise.all([
+    admin.auth().deleteUser(userId),
+    admin.firestore().collection('users').doc(userId).delete(),
+  ]);
+
   return { message: 'User deleted successfully' };
 };
 
